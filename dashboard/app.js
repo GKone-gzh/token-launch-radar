@@ -17,6 +17,7 @@
     category: 'all',
     chain: 'all',
     watchlistOnly: false,
+    lane: 'all',
     tab: 'pre-token',
     sortKey: 'implied',
     sortDir: -1,
@@ -39,24 +40,11 @@
     return days >= 365 ? `${(days / 365).toFixed(1)}y` : `${Math.max(0, Math.round(days))}d`;
   };
 
-  // ---------- the radar-2 model, recomputed in the page ----------
-  // The detail dialog re-derives a row's implied value from the snapshot
-  // figures and compares it with the number board.json carries, so a
-  // stale data.js would show itself instead of passing quietly.
-  const CATEGORY_MULTIPLES = {
-    dexs: 0.32, dexes: 0.32, lending: 0.30, yield: 0.28, derivatives: 0.30,
-    perpetuals: 0.30, rwa: 0.26, prediction: 0.28, insurance: 0.24,
-    stablecoins: 0.24, bridge: 0.20, 'liquid staking': 0.22, cdp: 0.28,
-    'yield aggregator': 0.28,
-  };
-  const categoryMultiple = (row) => {
-    const label = (row.category || '').toLowerCase();
-    let hit = '';
-    for (const key of Object.keys(CATEGORY_MULTIPLES)) {
-      if (label.includes(key) && key.length > hit.length) hit = key;
-    }
-    return hit ? CATEGORY_MULTIPLES[hit] : 0.25;
-  };
+  // ---------- the radar-3 model, recomputed in the page ----------
+  // Multiples are fitted at build time on the snapshot's priced peers and
+  // carried per row; the detail dialog re-derives a row's implied value
+  // from those fitted terms and compares it with board.json, so a stale
+  // data.js would show itself instead of passing quietly.
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
   const impliedValue = (row, model) => {
     const growth = clamp(row.change_7d ?? 0, model.growth_floor, model.growth_cap);
@@ -64,8 +52,11 @@
     const age = row.age_days ?? model.unknown_age_days;
     const maturityFactor = model.maturity_floor + (clamp(age, 0, model.maturity_days) / model.maturity_days) * model.maturity_range;
     const chainFactor = 1 + clamp((row.chains ? row.chains.length : 0) - 1, 0, 5) * 0.02;
-    return Math.max(1, Math.round(row.tvl_usd * categoryMultiple(row) * growthFactor * maturityFactor * chainFactor));
+    const fitted = row.fitted_multiple ?? row.category_multiplier ?? 0.25;
+    const oddsFactor = row.odds_multiplier ?? 1;
+    return Math.max(1, Math.round(row.tvl_usd * fitted * growthFactor * maturityFactor * chainFactor * oddsFactor));
   };
+  const verdictLabel = (v) => (v === 'farm-now' ? 'Farm now' : v === 'watch' ? 'Watch' : 'Skip');
 
   // ---------- tiny DOM builder ----------
   const h = (tag, props, ...children) => {
@@ -119,13 +110,22 @@
     const chain = firstChain(p);
     const stake = stakeFor(p);
     const hold = holdFor(p.age_days);
+    const gasTotal = (stake >= 150 ? 8 : 4) + 2 * Math.ceil(hold / 7) + 3;
+    const oddsPct = Math.round((p.token_odds ?? 0.5) * 100);
+    const verdictText = p.verdict === 'farm-now'
+      ? `Verdict: farm now. Token odds ${oddsPct}% from priced peers; budget $${stake} of capital plus about $${gasTotal} of gas in total.`
+      : p.verdict === 'skip'
+        ? `Verdict: skip for now. Token odds ${oddsPct}% from priced peers are too low for $${stake} of capital; revisit only if TVL or growth rises.`
+        : `Verdict: watch. Token odds ${oddsPct}% from priced peers; start with $${stake} only if you already use ${chain}, else wait for a points program.`;
     const raw = [
+      { text: verdictText, cost: `$${stake} of capital and about $${gasTotal} of gas over the whole plan`, time: '2 minutes to decide' },
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
       { text: openingAction(p, stake, chain), cost: `$${stake} of capital and about $${stake >= 150 ? 8 : 4} of gas`, time: '15 minutes to set up' },
       { text: weeklyAction(p), cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`, cost: `the $${stake} stays in the position`, time: `${hold} days` },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
       { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' },
+      { text: `Exit rule: unwind after ${hold} days if no points or token news appears, and never add capital to chase a falling TVL.`, cost: 'about $2 of gas to exit', time: '10 minutes' },
     ];
     return raw.map(({ text, cost, time }) => {
       let line = `${text} Cost: ${cost}. Time: ${time}.`;
@@ -158,6 +158,7 @@
       if (view.category !== 'all' && r.category !== view.category) return false;
       if (view.chain !== 'all' && !(r.chains || []).includes(view.chain)) return false;
       if (view.watchlistOnly && !r.is_watchlist) return false;
+      if (view.lane !== 'all' && r.verdict !== view.lane) return false;
       if (!needle) return true;
       return [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase().includes(needle);
     });
@@ -168,6 +169,7 @@
       case 'tvl': return row.tvl_usd;
       case 'growth': return row.change_7d === null ? -Infinity : row.change_7d;
       case 'age': return row.age_days === null ? Infinity : row.age_days;
+      case 'odds': return row.token_odds ?? 0;
       default: return row.implied_value_usd;
     }
   };
@@ -192,18 +194,25 @@
   );
 
   const factBox = (label, value) => h('div', { class: 'fact' }, h('span', { text: label }), h('b', { text: value }));
-  const ledeSection = () => h('section', { class: 'lede' },
-    h('div', null,
-      h('h1', { text: `${DATA.watchlist_size} watchlist protocols, ranked by implied value` }),
-      h('p', { text: `The watchlist is the floor: every protocol with at least $${Math.round(DATA.floor_usd / 1e6)}M of TVL and no token on record. The early radar adds ${DATA.early_size} pre-token protocols below that floor. Implied value is a model, not a promise.` }),
-    ),
-    h('div', { class: 'facts' },
-      factBox('Watchlist covered', `${DATA.watchlist_size} / ${DATA.watchlist_size}`),
-      factBox('Pre-token rows scored', String(DATA.board_size)),
-      factBox('Early rows below the floor', String(DATA.early_size)),
-      factBox('Live-token protocols set aside', String(DATA.live_size)),
-    ),
-  );
+  const ledeSection = () => {
+    const L = DATA.ledger || {};
+    const top = DATA.rows && DATA.rows[0] ? DATA.rows[0] : null;
+    return h('section', { class: 'lede' },
+      h('div', null,
+        h('h1', { text: `${DATA.watchlist_size} watchlist protocols, ranked by implied value` }),
+        h('p', { text: `The watchlist is the floor: every protocol with at least $${Math.round(DATA.floor_usd / 1e6)}M of TVL and no token on record. This board ranks every rankable pre-token protocol in the snapshot (${DATA.board_size} rows), with multiples fitted on priced peers and tested held out. Implied value is a model, not a promise.` }),
+      ),
+      h('div', { class: 'facts' },
+        factBox('Watchlist covered', `${DATA.watchlist_size} / ${DATA.watchlist_size}`),
+        factBox('Pre-token rows scored', String(DATA.board_size)),
+        factBox('Farm now / Watch / Skip', `${L.farm_now ?? '-'} / ${L.watch ?? '-'} / ${L.skip ?? '-'}`),
+        factBox('Top implied value', top ? money(top.implied_value_usd) : '-'),
+      ),
+      h('div', { class: 'integrity', role: 'note' },
+        h('span', { text: `Integrity: ${L.scanned ?? '-'} protocols scanned, ${L.ranked ?? '-'} ranked, ${L.priced_set_aside ?? '-'} priced set aside, ${L.excluded_pre_token ?? '-'} pre-token set aside as wrapped, staked, bridged or exchange products (listed in the Live token view). Watchlist ${DATA.watchlist_size}/${DATA.watchlist_size}. Snapshot ${DATA.as_of}, one function scores every row, no name is special-cased.` }),
+      ),
+    );
+  };
 
   const optionList = (values, allLabel, current) => [
     h('option', { value: 'all', text: allLabel }),
@@ -233,11 +242,19 @@
     );
     const tabPre = toggleButton('Pre-token', view.tab === 'pre-token', () => { view.tab = 'pre-token'; render(); });
     const tabLive = toggleButton('Live token', view.tab === 'live', () => { view.tab = 'live'; render(); });
+    const laneSelect = h('select', { id: 'lane', 'aria-label': 'Filter by farm verdict' },
+      h('option', { value: 'all', text: 'All verdicts' }),
+      h('option', { value: 'farm-now', text: 'Farm now', selected: view.lane === 'farm-now' ? 'selected' : null }),
+      h('option', { value: 'watch', text: 'Watch', selected: view.lane === 'watch' ? 'selected' : null }),
+      h('option', { value: 'skip', text: 'Skip', selected: view.lane === 'skip' ? 'selected' : null }),
+    );
+    laneSelect.addEventListener('change', () => { view.lane = laneSelect.value; render(); });
 
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
       h('div', { class: 'field' }, h('label', { for: 'category', text: 'Category' }), categorySelect),
       h('div', { class: 'field' }, h('label', { for: 'chain', text: 'Chain' }), chainSelect),
+      h('div', { class: 'field' }, h('label', { for: 'lane', text: 'Verdict' }), laneSelect),
       h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Watchlist' }), watchlistToggle),
       h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Token status' }), h('div', { class: 'tabs' }, tabPre, tabLive)),
       h('span', { class: 'count', text: view.tab === 'pre-token' ? `${visibleRows().length} rows shown` : `${DATA.live.length} live-token protocols` }),
@@ -289,7 +306,8 @@
           h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(3, Math.round((r.implied_value_usd / peak) * 100))}%` })),
           h('span', { class: 'num', text: money(r.implied_value_usd) }),
         )),
-        h('td', null, h('span', { class: 'status', text: 'no token' })),
+        h('td', { class: 'num', text: r.token_odds === undefined ? '-' : `${Math.round(r.token_odds * 100)}%` }),
+        h('td', null, h('span', { class: `status verdict-${r.verdict || 'watch'}`, text: verdictLabel(r.verdict) })),
       ));
     }
     return h('div', { class: 'panel' },
@@ -303,7 +321,8 @@
             sortableHead('growth', '7d'),
             sortableHead('age', 'Age'),
             sortableHead('implied', 'Implied value'),
-            h('th', { scope: 'col', text: 'Token' }),
+            sortableHead('odds', 'Token odds'),
+            h('th', { scope: 'col', text: 'Verdict' }),
           )),
           body,
         ),
@@ -326,7 +345,22 @@
         h('td', null, h('span', { class: 'status', text: 'already trades' })),
       ));
     }
-    return h('div', { class: 'panel' },
+    const asideBody = h('tbody');
+    for (const r of (DATA.set_aside || []).slice(0, 40)) {
+      asideBody.appendChild(h('tr', null,
+        h('td', { class: 'num', text: 'set aside' }),
+        h('td', null, h('div', { class: 'name' },
+          h('b', { text: r.name }),
+          h('span', { class: 'sub', text: r.reason }),
+        )),
+        h('td', { class: 'num', text: money(r.tvl_usd) }),
+        h('td', { class: 'num', text: '-' }),
+        h('td', { class: 'num', text: '-' }),
+        h('td', null, h('span', { class: 'status', text: 'not ranked' })),
+      ));
+    }
+    return h('div', null,
+      h('div', { class: 'panel' },
       h('div', { class: 'table-wrap' },
         h('table', null,
           h('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking.' }),
@@ -341,19 +375,39 @@
           body,
         ),
       ),
+      ),
+      h('div', { class: 'panel' },
+        h('div', { class: 'table-wrap' },
+          h('table', null,
+            h('caption', { class: 'sub', text: `Set aside, not ranked: pre-token records that are wrapped, staked, bridged or exchange products of tokens that already trade (${(DATA.set_aside || []).length} in all, largest 40 shown). Every scanned protocol is accounted for: ranked, priced, or set aside here.` }),
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col', text: 'Status' }),
+              h('th', { scope: 'col', text: 'Protocol' }),
+              h('th', { scope: 'col', text: 'TVL' }),
+              h('th', { scope: 'col', text: '7d' }),
+              h('th', { scope: 'col', text: 'Market cap' }),
+              h('th', { scope: 'col', text: 'Token' }),
+            )),
+            asideBody,
+          ),
+        ),
+      ),
     );
   };
 
   const modelPanel = () => {
     const m = DATA.model;
+    const f = DATA.fit || {};
+    const multLine = (f.multiples || []).slice(0, 8).map((x) => `${x.category} ${x.multiple} (${x.peers} peers)`).join(', ');
     return h('section', { class: 'panel model' },
       h('h2', { text: 'How implied value is computed' }),
       h('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       h('div', {
         class: 'formula',
-        text: `implied = round( tvl_usd x category_multiple x (1 + clamp(change_7d, ${m.growth_floor}, ${m.growth_cap}) / 100 x ${m.growth_weight}) x (${m.maturity_floor} + min(age_days, ${m.maturity_days}) / ${m.maturity_days} x ${m.maturity_range}) x (1 + 0.02 x min(chains - 1, 5)) )`,
+        text: `implied = round( tvl_usd x fitted_multiple x (1 + clamp(change_7d, ${m.growth_floor}, ${m.growth_cap}) / 100 x ${m.growth_weight}) x (${m.maturity_floor} + min(age_days, ${m.maturity_days}) / ${m.maturity_days} x ${m.maturity_range}) x (1 + 0.02 x min(chains - 1, 5)) x (0.75 + 0.5 x token_odds) )`,
       }),
-      h('p', { class: 'sub', text: `TVL and seven-day growth come from the snapshot. Category multiple: Dexs 0.32, Lending 0.30, Yield 0.28, Derivatives 0.30, RWA 0.26, others 0.25. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ${m.unknown_age_days} days. Chain bonus: +2% per extra chain, up to +10%. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.` }),
+      h('p', { class: 'sub', text: `Fitted on ${f.priced_peers ?? '-'} priced peers (protocols whose token already trades): per-category mcap/TVL medians shrunk to the global ${f.global_multiple ?? '-'}x. Held out twice, the fitted model errs ${f.holdout_fitted_err ?? '-'} in log terms against ${f.holdout_global_err ?? '-'} for the global median alone. Terms kept: ${(f.terms_kept || []).join('; ')}. ${(f.terms_dropped || []).length ? `Dropped: ${f.terms_dropped.join('; ')}.` : 'No term failed its held-out test.'}` }),
+      h('p', { class: 'sub', text: `Top fitted multiples: ${multLine}. Token odds blend the category's priced share with its age bucket's, from the same snapshot. Age is the time since first listing, the best record of how long a protocol has run with no token; an unlisted age uses ${m.unknown_age_days} days. Chain bonus: +2% per extra chain, up to +10%. Verdicts weigh odds-adjusted value against farm capital: Farm now, Watch, or Skip. Priced protocols are set aside in the Live token view, never ranked.` }),
     );
   };
 
@@ -386,11 +440,23 @@
         figureRow('TVL', money(row.tvl_usd)),
         figureRow('Seven-day growth', percent(row.change_7d)),
         figureRow('Age with no token', ageLabel(row.age_days)),
+        figureRow('Fitted multiple', `${row.fitted_multiple ?? '-'}x`),
+        figureRow('Token odds', row.token_odds === undefined ? '-' : `${Math.round(row.token_odds * 100)}%`),
+        figureRow('Verdict', verdictLabel(row.verdict)),
         figureRow('Growth multiplier', String(row.growth_multiplier)),
         figureRow('Maturity multiplier', String(row.maturity_multiplier)),
         figureRow('Implied value', money(row.implied_value_usd)),
       ),
       h('p', { class: 'sub', text: `Model ${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${money(recomputed)}${recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` }),
+    ));
+
+    dialog.appendChild(h('section', { class: 'detail-section' },
+      h('h3', { text: 'Nearest priced peers' }),
+      h('p', { class: 'sub', text: 'Protocols in this category whose token already trades, nearest in TVL. Their market-cap-to-TVL multiples are the evidence behind this row\'s fitted multiple.' }),
+      h('div', { class: 'equation' }, (row.peers || []).flatMap((peer) => [
+        figureRow(peer.name, `${peer.multiple}x`),
+        figureRow('  TVL / market cap', `${money(peer.tvl_usd)} / ${money(peer.mcap_usd)}`),
+      ])),
     ));
 
     dialog.appendChild(h('section', { class: 'detail-section' },

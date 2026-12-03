@@ -566,3 +566,8 @@ tbody tr[data-selected="true"] {
     animation-iteration-count: 1 !important;
   }
 }
+
+.integrity{margin-top:14px;padding:10px 12px;border:1px solid var(--line,#d8dee9);border-radius:10px;font-size:13px;line-height:1.5;opacity:.92}
+.verdict-farm-now{color:#0a7d42;font-weight:700}
+.verdict-watch{color:#9a6a00;font-weight:700}
+.verdict-skip{color:#8a8f98;font-weight:700}
