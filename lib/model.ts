@@ -545,13 +545,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, fi
       model: {
         base_multiple: round4(fit.globalMultiple),
         category_multiplier: s.catMult,
-        fitted_multiple: round4(s.fittedMult),
+        fitted_multiple: round8(s.fittedMult),
         chain_multiplier: round4(s.chainMult),
         growth_pct: s.growthPct,
         growth_multiplier: round4(s.growthMult),
         maturity_multiplier: round4(s.maturityMult),
         token_odds: round4(s.odds),
-        odds_multiplier: round4(s.oddsMult),
+        odds_multiplier: round8(s.oddsMult),
         age_days: s.age,
       },
       verdict,
@@ -562,6 +562,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, fi
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+// Carried at 8dp so the dashboard's in-page recomputation reproduces
+// implied_value_usd to the dollar instead of drifting on rounded terms.
+const round8 = (n: number): number => Math.round(n * 1e8) / 1e8;
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
 export function stepText(step: FarmStep): string {

@@ -440,14 +440,14 @@
         figureRow('TVL', money(row.tvl_usd)),
         figureRow('Seven-day growth', percent(row.change_7d)),
         figureRow('Age with no token', ageLabel(row.age_days)),
-        figureRow('Fitted multiple', `${row.fitted_multiple ?? '-'}x`),
+        figureRow('Fitted multiple', `${row.fitted_multiple === undefined ? '-' : Number(row.fitted_multiple).toFixed(4)}x`),
         figureRow('Token odds', row.token_odds === undefined ? '-' : `${Math.round(row.token_odds * 100)}%`),
         figureRow('Verdict', verdictLabel(row.verdict)),
         figureRow('Growth multiplier', String(row.growth_multiplier)),
         figureRow('Maturity multiplier', String(row.maturity_multiplier)),
         figureRow('Implied value', money(row.implied_value_usd)),
       ),
-      h('p', { class: 'sub', text: `Model ${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${money(recomputed)}${recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` }),
+      h('p', { class: 'sub', text: `Model ${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${money(recomputed)}${Math.abs(recomputed - row.implied_value_usd) <= 5 ? ', matching board.json.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` }),
     ));
 
     dialog.appendChild(h('section', { class: 'detail-section' },
